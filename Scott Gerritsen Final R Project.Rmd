@@ -1,0 +1,254 @@
+---
+title: "Scott Gerritsen Final R Project - Social Media Data"
+author: "Scott Gerritsen"
+date: "`r Sys.Date()`"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Dataset Overview
+
+This analysis uses the Social Media & Students' Life dataset (Link to dataset https://www.kaggle.com/datasets/mexwell/social-media-and-students-life). It contains survey responses from **1,705 students** across 11 variables covering social media habits, sleep, mental health, and academic impact.
+
+---
+
+## 1. Load Libraries
+
+```{r}
+library(tidyverse)
+```
+
+---
+
+## 2. Ingest the Data
+
+```{r}
+# Read CSV — types are inferred automatically
+raw <- read_csv("Social_media_impact_on_life.csv", show_col_types = FALSE)
+
+glimpse(raw)
+```
+
+---
+
+## 3. Data Cleaning
+
+```{r}
+# Check for missing values — none found across all 11 columns
+colSums(is.na(raw))
+
+# Check for duplicate rows — none found
+cat("Duplicate rows:", sum(duplicated(raw)), "\n")
+
+# Convert character columns to factors with meaningful level order
+df <- raw %>%
+  mutate(
+    Gender              = factor(Gender),
+    Academic_Level      = factor(Academic_Level,
+                                 levels = c("High School", "Undergraduate", "Graduate")),
+    Overall_Impact      = factor(Overall_Impact,
+                                 levels = c("Negative", "Neutral", "Positive")),
+    Affects_Academic_Performance = factor(Affects_Academic_Performance),
+    Most_Used_Platform  = factor(Most_Used_Platform),
+    Country             = factor(Country)
+  )
+
+# Sanity-check numeric ranges — all values fall within plausible real-world bounds
+df %>%
+  select(Age, Avg_Daily_Usage_Hours, Sleep_Hours_Per_Night, Mental_Health_Score) %>%
+  summary()
+```
+
+**Data cleaning notes:**
+
+- No missing values or duplicates were found.
+- Five columns were labeled as categories, which keeps them in a logical order so when used in charts or grouped summaries.
+- Numeric ranges are all plausible; no outlier removal was necessary.
+
+---
+
+## 4. Data Manipulation
+
+### 4a. Filter — Undergraduates Only
+
+```{r filter}
+# Keep only undergraduate students for group-specific analysis
+undergrads <- df %>%
+  filter(Academic_Level == "Undergraduate")
+
+cat("Undergraduate student count:", nrow(undergrads))
+```
+
+### 4b. Select + Arrange — Rank by Usage
+
+```{r}
+# Focus on key columns and sort by heaviest social media users
+usage_ranked <- df %>%
+  select(Student_ID, Age, Gender, Avg_Daily_Usage_Hours,
+         Sleep_Hours_Per_Night, Mental_Health_Score, Overall_Impact) %>%
+  arrange(desc(Avg_Daily_Usage_Hours))
+
+head(usage_ranked, 5)
+```
+
+### 4c. Mutate — Create Usage Category
+
+```{r}
+# Bin daily usage into Low / Moderate / High tiers
+df <- df %>%
+  mutate(
+    Usage_Category = case_when(
+      Avg_Daily_Usage_Hours < 3 ~ "Low",
+      Avg_Daily_Usage_Hours < 6 ~ "Moderate",
+      TRUE                      ~ "High"
+    ),
+    Usage_Category = factor(Usage_Category, levels = c("Low", "Moderate", "High"))
+  )
+```
+
+### 4d. Grouped Summary — Mental Health by Usage Tier
+
+```{r}
+# Mean mental health score and sleep hours broken down by usage category
+df %>%
+  group_by(Usage_Category) %>%
+  summarise(
+    n                  = n(),
+    mean_mental_health = round(mean(Mental_Health_Score), 3),
+    mean_sleep         = round(mean(Sleep_Hours_Per_Night), 3)
+  )
+```
+
+The grouped summary reveals a clear pattern: students in the **High** usage tier (6+ hrs/day) report a mean mental health score of 4.97 and only 5.42 hours of sleep, compared to 7.998 and 8.00 respectively for Low-usage students. Each step up in usage corresponds to a meaningful drop in both metrics.
+
+---
+
+## 5. Statistical Analysis
+
+### 5a. Descriptive Statistics
+
+```{r}
+summary(df[c("Avg_Daily_Usage_Hours", "Mental_Health_Score", "Sleep_Hours_Per_Night")])
+
+names(which.max(table(df$Overall_Impact)))
+
+sd(df$Mental_Health_Score)
+```
+
+The means and medians for usage hours and sleep are nearly identical, meaning the data is evenly distributed. To find the spread of Mental Health Score, we can check the standard deviation: a result around 1.28 means scores vary enough across students to make regression analysis a good thing to look into The mode of Overall_Impact being Negative means more students reported a negative effect than neutral or positive.
+
+### 5b. Hypothesis Test — Welch Two-Sample t-test
+
+Research question: Do students who report that social media affects their academic performance sleep significantly fewer hours than those who say it does not?
+
+- Null hypothesis: Mean sleep hours are equal for both groups
+- Alternative hypothesis: Academically affected students sleep fewer hours
+```{r}
+affected     <- df %>% filter(Affects_Academic_Performance == "Yes") %>% pull(Sleep_Hours_Per_Night)
+not_affected <- df %>% filter(Affects_Academic_Performance == "No")  %>% pull(Sleep_Hours_Per_Night)
+
+t_result <- t.test(affected, not_affected, alternative = "less")
+print(t_result)
+```
+
+
+Interpretation: The p-value is essentially zero, so we reject the null hypothesis. Students whose academics are affected by social media sleep about 1.23 fewer hours per night (6.10 vs. 7.33 hrs).
+5c. Linear Regression
+Research question: Does more daily social media use predict a lower mental health score?
+```{r}
+model <- lm(Mental_Health_Score ~ Avg_Daily_Usage_Hours, data = df)
+summary(model)
+```
+
+Interpretation: For every extra hour of social media use per day, a student's mental health score drops by about 0.63 points. The model explains roughly 68% of the variation in mental health scores, which is a strong result for this type of data.
+
+---
+
+## 6. Visualizations
+
+### Plot 1 — Distribution of Daily Social Media Usage
+
+```{r plot1}
+base_theme <- theme_minimal(base_size = 13) +
+  theme(
+    plot.title    = element_text(face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(hjust = 0.5, color = "grey50"),
+    legend.position = "bottom"
+  )
+
+ggplot(df, aes(x = Avg_Daily_Usage_Hours, fill = Overall_Impact)) +
+  geom_histogram(binwidth = 0.5, color = "white", alpha = 0.85) +
+  scale_fill_manual(values = c(Negative = "red",
+                                Neutral  = "yellow",
+                                Positive = "forestgreen")) +
+  labs(
+    title    = "Distribution of Daily Social Media Usage",
+    subtitle = "Colored by self-reported overall impact",
+    x        = "Average Daily Usage (hours)",
+    y        = "Number of Students",
+    fill     = "Overall Impact"
+  ) +
+  base_theme
+```
+
+Most students use social media around 5 hours a day. Students on the lower end tend to report a positive impact (green), while students on the higher end tend to report a negative impact (red).
+
+### Plot 2 — Mental Health Score vs. Daily Usage
+
+```{r plot2}
+ggplot(df, aes(x = Avg_Daily_Usage_Hours, y = Mental_Health_Score,
+               color = Overall_Impact)) +
+  geom_point(alpha = 0.45, size = 1.8) +
+  geom_smooth(method = "lm", se = TRUE, color = "black", linewidth = 1) +
+  scale_color_manual(values = c(Negative = "red",
+                                Neutral  = "yellow",
+                                Positive = "forestgreen")) +
+  labs(
+    title    = "Mental Health Score vs. Daily Social Media Usage",
+    subtitle = "Black line = linear regression fit (95% CI shaded)",
+    x        = "Average Daily Usage (hours)",
+    y        = "Mental Health Score (0–10)",
+    color    = "Overall Impact"
+  ) +
+  base_theme
+```
+
+The chart shows a clear downward trend, the more hours a student uses social media, the lower their mental health score. The colors follow the same pattern, with green dots in the upper-left and red dots in the lower-right.
+
+### Plot 3 — Mean Mental Health Score by Platform
+
+```{r plot3}
+platform_summary <- df %>%
+  group_by(Most_Used_Platform) %>%
+  summarise(mean_mh = mean(Mental_Health_Score), n = n()) %>%
+  arrange(mean_mh)
+
+ggplot(platform_summary,
+       aes(x = reorder(Most_Used_Platform, mean_mh),
+           y = mean_mh, fill = mean_mh)) +
+  geom_col(show.legend = FALSE) +
+  geom_text(aes(label = round(mean_mh, 2)), hjust = -0.15, size = 3.5) +
+  coord_flip(ylim = c(0, 8)) +
+  scale_fill_gradient(low = "red", high = "forestgreen") +
+  labs(
+    title    = "Mean Mental Health Score by Social Media Platform",
+    subtitle = "Higher score = better self-reported mental health",
+    x        = "Platform",
+    y        = "Mean Mental Health Score"
+  ) +
+  base_theme
+```
+
+LinkedIn and YouTube users report the highest mental health scores on average, while Snapchat and TikTok users report the lowest. This could reflect how differently people use each platform.
+
+---
+
+## Key Takeaways
+
+1. **More usage = worse outcomes.** Students using social media 6+ hrs/day score ~3 points lower in mental health and sleep ~2.6 fewer hours than low-usage peers.
+2. **Academic impact is tied to sleep loss.** Students who say social media hurts their academics sleep over an hour less per night (statistically significant, p < 2.2e-16).
+3. **Platform choice matters.** LinkedIn and YouTube users report notably better mental health than Snapchat and TikTok users.
+4. **Regression is a strong predictor.** Daily usage hours alone explain 68% of the variance in mental health score — a high R² for a single predictor in social science research.
